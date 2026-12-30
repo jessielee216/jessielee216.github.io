@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>마켓데일리</title>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <style>
   :root {
     --bg: #f4f6fa; --card: #ffffff; --text: #1d2433; --sub: #6b7280;
@@ -19,6 +20,9 @@
   header .meta { font-size: 13px; opacity: .85; }
   .badge { display: inline-block; background: #ffb703; color: #1d2433; font-size: 12px;
            padding: 3px 8px; border-radius: 4px; margin-left: 8px; font-weight: 600; }
+  .pdf-btn { background: #fff; color: var(--accent); border: none; border-radius: 6px;
+             padding: 9px 16px; font-size: 14px; font-weight: 700; cursor: pointer; }
+  .pdf-btn:hover { background: #e8edf7; }
   main { max-width: 1200px; margin: 0 auto; padding: 24px; }
   .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
   .kpi { background: var(--card); border-radius: 10px; padding: 16px; border: 1px solid var(--line); }
@@ -30,7 +34,7 @@
   .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 16px; }
   .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-top: 16px; }
   @media (max-width: 860px) { .grid2, .grid3 { grid-template-columns: 1fr; } }
-  .panel { background: var(--card); border-radius: 10px; padding: 18px; border: 1px solid var(--line); }
+  .panel { background: var(--card); border-radius: 10px; padding: 18px; border: 1px solid var(--line); break-inside: avoid; }
   .panel h2 { font-size: 16px; margin: 0 0 12px; }
   .panel .note { font-size: 12px; color: var(--sub); margin: -6px 0 10px; }
   table { width: 100%; border-collapse: collapse; font-size: 14px; }
@@ -39,6 +43,18 @@
   td.num, th.num { text-align: right; }
   #error { display: none; background: #fff3cd; color: #664d03; padding: 12px 16px; border-radius: 8px; margin-bottom: 16px; font-size: 14px; }
   footer { font-size: 12px; color: var(--sub); margin-top: 24px; line-height: 1.6; }
+
+  /* ----- PDF 인쇄용 설정: 버튼은 빼고, 흰 배경 + 가로 A4 ----- */
+  @media print {
+    @page { size: A4 landscape; margin: 10mm; }
+    * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    .no-print { display: none !important; }
+    body { background: #fff; }
+    header { padding: 12px 16px; }
+    main { padding: 0; max-width: none; }
+    .panel, .kpi { box-shadow: none; }
+    .grid2, .grid3 { gap: 10px; }
+  }
 </style>
 </head>
 <body>
@@ -48,7 +64,10 @@
     <h1>마켓데일리 <span class="badge" id="badge">샘플 데이터</span></h1>
     <div class="meta" id="asOf"></div>
   </div>
-  <div class="meta">금리 · 환율 일간 요약</div>
+  <div style="display:flex;align-items:center;gap:12px;">
+    <div class="meta">금리 · 환율 일간 요약</div>
+    <button class="pdf-btn no-print" onclick="exportPdf()">PDF로 저장</button>
+  </div>
 </header>
 
 <main>
@@ -66,15 +85,32 @@
       <canvas id="curveChart"></canvas>
     </section>
     <section class="panel">
-      <h2>10년물 금리 추이 (최근 30일)</h2>
+      <h2>3년·10년물 금리 추이 (최근 30일)</h2>
       <canvas id="yieldChart"></canvas>
     </section>
   </div>
 
+  <div>
+    <section class="panel" style="margin-top:16px;">
+      <h2>원/달러 · 엔/달러 환율 추이 (최근 30일)</h2>
+      <p class="note">왼쪽 축: 원/달러(USD/KRW, 원) · 오른쪽 축: 엔/달러(JPYUSD, 엔)</p>
+      <canvas id="fxChart"></canvas>
+    </section>
+  </div>
+
+  <h2 class="section-title">당사 외화채 크레딧스프레드</h2>
   <div class="grid2">
     <section class="panel">
-      <h2>원/달러 환율 추이 (최근 30일)</h2>
-      <canvas id="fxChart"></canvas>
+      <h2>종목별 스프레드 (벤치마크 대비)</h2>
+      <p class="note">스프레드 = 발행 금리 − 벤치마크 금리 (단위: bp)</p>
+      <table>
+        <thead><tr><th>종목</th><th>만기</th><th class="num">금리(%)</th><th class="num">벤치마크(%)</th><th class="num">스프레드(bp)</th><th class="num">전일대비(bp)</th></tr></thead>
+        <tbody id="creditTbl"></tbody>
+      </table>
+    </section>
+    <section class="panel">
+      <h2>스프레드 추이 (최근 30일)</h2>
+      <canvas id="creditChart"></canvas>
     </section>
   </div>
 
@@ -88,8 +124,11 @@
 /* ============================================================
    설정
    ============================================================ */
-const SHOW_SAMPLE_BADGE = true;   // 실제 데이터를 넣으면 false로 바꾸세요
-const DATA_FILE = "data.csv";     // 엑셀에서 저장해 올리는 파일 이름
+const SHOW_SAMPLE_BADGE = true;    // 실제 데이터를 넣으면 false로 바꾸세요
+const DATA_FILE = "data.xlsx";     // 엑셀 파일 이름 (시트: 국채, 환율)
+
+// PDF 저장 시 그래프가 움직이는 도중에 찍히지 않도록 애니메이션 끔
+Chart.defaults.animation = false;
 
 const COUNTRIES = [
   { name: "한국", flag: "🇰🇷", color: "#d62828" },
@@ -97,40 +136,88 @@ const COUNTRIES = [
   { name: "일본", flag: "🇯🇵", color: "#2a9d8f" }
 ];
 const TENORS = ["2Y", "3Y", "5Y", "10Y"];
-const FX_NAMES = ["USD/KRW", "JPY/KRW(100엔)"];
 
 /* ============================================================
-   CSV 읽기
-   - 첫 줄은 열 이름: 기준일,구분,국가,만기,값,전일대비
-   - 값과 전일대비는 숫자만 (천단위 쉼표 없이)
-   - 국채 전일대비는 bp 단위, 환율 전일대비는 원 단위
+   엑셀 읽기
+   - 국채 시트: A 기준일 | B 구분 | C~F 한국 | G~J 미국 | K~N 일본
+     (각 블록: 국가, 만기, 값, 전일대비)
+   - 환율 시트: A 기준일 | B 구분 | C 통화쌍 | D 값 | E 전일대비 | F 통화쌍 | G 값 | H 전일대비
+   - 첫 줄은 열 이름이므로 건너뜀. 열 위치를 바꾸면 이 코드도 같이 바꿔야 함
    ============================================================ */
-function parseCSV(text) {
-  const lines = text.replace(/^\uFEFF/, "").trim().split(/\r?\n/);
-  const header = lines[0].split(",").map(s => s.trim());
-  return lines.slice(1).filter(l => l.trim()).map(line => {
-    const cells = line.split(",").map(s => s.trim());
-    const row = {};
-    header.forEach((h, i) => { row[h] = cells[i] ?? ""; });
-    row.값 = Number(row.값);
-    row.전일대비 = Number(row.전일대비);
-    return row;
-  });
+function sheetRows(wb, name) {
+  const ws = wb.Sheets[name];
+  if (!ws) throw new Error(`'${name}' 시트를 찾을 수 없습니다`);
+  const rows = XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: "" });
+  return rows.slice(1).filter(r => String(r[0]).trim() !== "");
 }
+
+function parseBonds(rows) {
+  const out = [];
+  rows.forEach(r => {
+    const date = String(r[0]).trim();
+    [2, 6, 10].forEach(i => {           // 국가 블록 시작 열: C, G, K
+      out.push({ 기준일: date, 국가: String(r[i]).trim(), 만기: String(r[i + 1]).trim(),
+                 값: Number(r[i + 2]), 전일대비: Number(r[i + 3]) });
+    });
+  });
+  return out;
+}
+
+function parseFx(rows) {
+  const out = [];
+  rows.forEach(r => {
+    const date = String(r[0]).trim();
+    out.push({ 기준일: date, 통화쌍: String(r[2]).trim(), 값: Number(r[3]), 전일대비: Number(r[4]) });
+    out.push({ 기준일: date, 통화쌍: String(r[5]).trim(), 값: Number(r[6]), 전일대비: Number(r[7]) });
+  });
+  return out;
+}
+
+// 미리보기 등 파일을 읽지 못할 때 쓰는 내장 샘플 (국채·환율 시트 원본 행)
+const EMBEDDED_ROWS = {"국채": [["2026-11-30", "국채", "한국", "2Y", 3.249, 0, "미국", "2Y", 3.803, 0, "일본", "2Y", 1.013, 0], ["2026-11-30", "국채", "한국", "3Y", 3.265, 0, "미국", "3Y", 3.724, 0, "일본", "3Y", 0.906, 0], ["2026-11-30", "국채", "한국", "5Y", 3.348, 0, "미국", "5Y", 3.796, 0, "일본", "5Y", 1.208, 0], ["2026-11-30", "국채", "한국", "10Y", 3.486, 0, "미국", "10Y", 4.063, 0, "일본", "10Y", 1.945, 0], ["2026-12-01", "국채", "한국", "2Y", 3.23, -1.9, "미국", "2Y", 3.801, -0.2, "일본", "2Y", 1.027, 1.4], ["2026-12-01", "국채", "한국", "3Y", 3.275, 1, "미국", "3Y", 3.742, 1.8, "일본", "3Y", 0.933, 2.7], ["2026-12-01", "국채", "한국", "5Y", 3.341, -0.7, "미국", "5Y", 3.821, 2.5, "일본", "5Y", 1.221, 1.3], ["2026-12-01", "국채", "한국", "10Y", 3.459, -2.7, "미국", "10Y", 4.089, 2.6, "일본", "10Y", 1.941, -0.4], ["2026-12-02", "국채", "한국", "2Y", 3.249, 1.9, "미국", "2Y", 3.831, 3, "일본", "2Y", 1.025, -0.2], ["2026-12-02", "국채", "한국", "3Y", 3.248, -2.7, "미국", "3Y", 3.763, 2.1, "일본", "3Y", 0.936, 0.3], ["2026-12-02", "국채", "한국", "5Y", 3.326, -1.5, "미국", "5Y", 3.831, 1, "일본", "5Y", 1.21, -1.1], ["2026-12-02", "국채", "한국", "10Y", 3.469, 1, "미국", "10Y", 4.091, 0.2, "일본", "10Y", 1.952, 1.1], ["2026-12-03", "국채", "한국", "2Y", 3.237, -1.2, "미국", "2Y", 3.852, 2.1, "일본", "2Y", 1.006, -1.9], ["2026-12-03", "국채", "한국", "3Y", 3.247, -0.1, "미국", "3Y", 3.792, 2.9, "일본", "3Y", 0.922, -1.4], ["2026-12-03", "국채", "한국", "5Y", 3.304, -2.2, "미국", "5Y", 3.806, -2.5, "일본", "5Y", 1.192, -1.8], ["2026-12-03", "국채", "한국", "10Y", 3.476, 0.7, "미국", "10Y", 4.1, 0.9, "일본", "10Y", 1.926, -2.6], ["2026-12-04", "국채", "한국", "2Y", 3.214, -2.3, "미국", "2Y", 3.829, -2.3, "일본", "2Y", 1.024, 1.8], ["2026-12-04", "국채", "한국", "3Y", 3.226, -2.1, "미국", "3Y", 3.811, 1.9, "일본", "3Y", 0.948, 2.6], ["2026-12-04", "국채", "한국", "5Y", 3.32, 1.6, "미국", "5Y", 3.824, 1.8, "일본", "5Y", 1.183, -0.9], ["2026-12-04", "국채", "한국", "10Y", 3.477, 0.1, "미국", "10Y", 4.128, 2.8, "일본", "10Y", 1.901, -2.5], ["2026-12-05", "국채", "한국", "2Y", 3.193, -2.1, "미국", "2Y", 3.821, -0.8, "일본", "2Y", 0.994, -3], ["2026-12-05", "국채", "한국", "3Y", 3.241, 1.5, "미국", "3Y", 3.794, -1.7, "일본", "3Y", 0.971, 2.3], ["2026-12-05", "국채", "한국", "5Y", 3.294, -2.6, "미국", "5Y", 3.833, 0.9, "일본", "5Y", 1.184, 0.1], ["2026-12-05", "국채", "한국", "10Y", 3.489, 1.2, "미국", "10Y", 4.099, -2.9, "일본", "10Y", 1.913, 1.2], ["2026-12-06", "국채", "한국", "2Y", 3.18, -1.3, "미국", "2Y", 3.812, -0.9, "일본", "2Y", 0.975, -1.9], ["2026-12-06", "국채", "한국", "3Y", 3.237, -0.4, "미국", "3Y", 3.784, -1, "일본", "3Y", 0.983, 1.2], ["2026-12-06", "국채", "한국", "5Y", 3.271, -2.3, "미국", "5Y", 3.832, -0.1, "일본", "5Y", 1.179, -0.5], ["2026-12-06", "국채", "한국", "10Y", 3.516, 2.7, "미국", "10Y", 4.077, -2.2, "일본", "10Y", 1.917, 0.4], ["2026-12-07", "국채", "한국", "2Y", 3.202, 2.2, "미국", "2Y", 3.797, -1.5, "일본", "2Y", 0.971, -0.4], ["2026-12-07", "국채", "한국", "3Y", 3.214, -2.3, "미국", "3Y", 3.801, 1.7, "일본", "3Y", 1.009, 2.6], ["2026-12-07", "국채", "한국", "5Y", 3.251, -2, "미국", "5Y", 3.852, 2, "일본", "5Y", 1.159, -2], ["2026-12-07", "국채", "한국", "10Y", 3.52, 0.4, "미국", "10Y", 4.08, 0.3, "일본", "10Y", 1.942, 2.5], ["2026-12-08", "국채", "한국", "2Y", 3.175, -2.7, "미국", "2Y", 3.776, -2.1, "일본", "2Y", 0.942, -2.9], ["2026-12-08", "국채", "한국", "3Y", 3.242, 2.8, "미국", "3Y", 3.803, 0.2, "일본", "3Y", 1.008, -0.1], ["2026-12-08", "국채", "한국", "5Y", 3.248, -0.3, "미국", "5Y", 3.876, 2.4, "일본", "5Y", 1.179, 2], ["2026-12-08", "국채", "한국", "10Y", 3.512, -0.8, "미국", "10Y", 4.071, -0.9, "일본", "10Y", 1.921, -2.1], ["2026-12-09", "국채", "한국", "2Y", 3.203, 2.8, "미국", "2Y", 3.783, 0.7, "일본", "2Y", 0.944, 0.2], ["2026-12-09", "국채", "한국", "3Y", 3.23, -1.2, "미국", "3Y", 3.819, 1.6, "일본", "3Y", 1.01, 0.2], ["2026-12-09", "국채", "한국", "5Y", 3.22, -2.8, "미국", "5Y", 3.883, 0.7, "일본", "5Y", 1.208, 2.9], ["2026-12-09", "국채", "한국", "10Y", 3.507, -0.5, "미국", "10Y", 4.08, 0.9, "일본", "10Y", 1.907, -1.4], ["2026-12-10", "국채", "한국", "2Y", 3.197, -0.6, "미국", "2Y", 3.805, 2.2, "일본", "2Y", 0.946, 0.2], ["2026-12-10", "국채", "한국", "3Y", 3.243, 1.3, "미국", "3Y", 3.799, -2, "일본", "3Y", 1.007, -0.3], ["2026-12-10", "국채", "한국", "5Y", 3.23, 1, "미국", "5Y", 3.866, -1.7, "일본", "5Y", 1.208, 0], ["2026-12-10", "국채", "한국", "10Y", 3.478, -2.9, "미국", "10Y", 4.109, 2.9, "일본", "10Y", 1.926, 1.9], ["2026-12-11", "국채", "한국", "2Y", 3.202, 0.5, "미국", "2Y", 3.777, -2.8, "일본", "2Y", 0.946, 0], ["2026-12-11", "국채", "한국", "3Y", 3.266, 2.3, "미국", "3Y", 3.791, -0.8, "일본", "3Y", 1.019, 1.2], ["2026-12-11", "국채", "한국", "5Y", 3.223, -0.7, "미국", "5Y", 3.847, -1.9, "일본", "5Y", 1.202, -0.6], ["2026-12-11", "국채", "한국", "10Y", 3.463, -1.5, "미국", "10Y", 4.129, 2, "일본", "10Y", 1.951, 2.5], ["2026-12-12", "국채", "한국", "2Y", 3.229, 2.7, "미국", "2Y", 3.768, -0.9, "일본", "2Y", 0.971, 2.5], ["2026-12-12", "국채", "한국", "3Y", 3.268, 0.2, "미국", "3Y", 3.777, -1.4, "일본", "3Y", 1.02, 0.1], ["2026-12-12", "국채", "한국", "5Y", 3.21, -1.3, "미국", "5Y", 3.831, -1.6, "일본", "5Y", 1.229, 2.7], ["2026-12-12", "국채", "한국", "10Y", 3.469, 0.6, "미국", "10Y", 4.107, -2.2, "일본", "10Y", 1.946, -0.5], ["2026-12-13", "국채", "한국", "2Y", 3.236, 0.7, "미국", "2Y", 3.744, -2.4, "일본", "2Y", 0.966, -0.5], ["2026-12-13", "국채", "한국", "3Y", 3.272, 0.4, "미국", "3Y", 3.788, 1.1, "일본", "3Y", 1.02, 0], ["2026-12-13", "국채", "한국", "5Y", 3.229, 1.9, "미국", "5Y", 3.814, -1.7, "일본", "5Y", 1.212, -1.7], ["2026-12-13", "국채", "한국", "10Y", 3.468, -0.1, "미국", "10Y", 4.126, 1.9, "일본", "10Y", 1.924, -2.2], ["2026-12-14", "국채", "한국", "2Y", 3.22, -1.6, "미국", "2Y", 3.724, -2, "일본", "2Y", 0.99, 2.4], ["2026-12-14", "국채", "한국", "3Y", 3.257, -1.5, "미국", "3Y", 3.81, 2.2, "일본", "3Y", 1.027, 0.7], ["2026-12-14", "국채", "한국", "5Y", 3.259, 3, "미국", "5Y", 3.806, -0.8, "일본", "5Y", 1.24, 2.8], ["2026-12-14", "국채", "한국", "10Y", 3.452, -1.6, "미국", "10Y", 4.15, 2.4, "일본", "10Y", 1.91, -1.4], ["2026-12-15", "국채", "한국", "2Y", 3.197, -2.3, "미국", "2Y", 3.694, -3, "일본", "2Y", 0.995, 0.5], ["2026-12-15", "국채", "한국", "3Y", 3.269, 1.2, "미국", "3Y", 3.839, 2.9, "일본", "3Y", 1.023, -0.4], ["2026-12-15", "국채", "한국", "5Y", 3.268, 0.9, "미국", "5Y", 3.834, 2.8, "일본", "5Y", 1.263, 2.3], ["2026-12-15", "국채", "한국", "10Y", 3.436, -1.6, "미국", "10Y", 4.129, -2.1, "일본", "10Y", 1.927, 1.7], ["2026-12-16", "국채", "한국", "2Y", 3.217, 2, "미국", "2Y", 3.667, -2.7, "일본", "2Y", 0.993, -0.2], ["2026-12-16", "국채", "한국", "3Y", 3.286, 1.7, "미국", "3Y", 3.841, 0.2, "일본", "3Y", 1.048, 2.5], ["2026-12-16", "국채", "한국", "5Y", 3.28, 1.2, "미국", "5Y", 3.863, 2.9, "일본", "5Y", 1.241, -2.2], ["2026-12-16", "국채", "한국", "10Y", 3.416, -2, "미국", "10Y", 4.107, -2.2, "일본", "10Y", 1.899, -2.8], ["2026-12-17", "국채", "한국", "2Y", 3.212, -0.5, "미국", "2Y", 3.657, -1, "일본", "2Y", 0.984, -0.9], ["2026-12-17", "국채", "한국", "3Y", 3.274, -1.2, "미국", "3Y", 3.812, -2.9, "일본", "3Y", 1.064, 1.6], ["2026-12-17", "국채", "한국", "5Y", 3.253, -2.7, "미국", "5Y", 3.889, 2.6, "일본", "5Y", 1.251, 1], ["2026-12-17", "국채", "한국", "10Y", 3.395, -2.1, "미국", "10Y", 4.087, -2, "일본", "10Y", 1.885, -1.4], ["2026-12-18", "국채", "한국", "2Y", 3.188, -2.4, "미국", "2Y", 3.637, -2, "일본", "2Y", 1.009, 2.5], ["2026-12-18", "국채", "한국", "3Y", 3.271, -0.3, "미국", "3Y", 3.815, 0.3, "일본", "3Y", 1.067, 0.3], ["2026-12-18", "국채", "한국", "5Y", 3.263, 1, "미국", "5Y", 3.886, -0.3, "일본", "5Y", 1.264, 1.3], ["2026-12-18", "국채", "한국", "10Y", 3.423, 2.8, "미국", "10Y", 4.1, 1.3, "일본", "10Y", 1.861, -2.4], ["2026-12-19", "국채", "한국", "2Y", 3.162, -2.6, "미국", "2Y", 3.619, -1.8, "일본", "2Y", 0.986, -2.3], ["2026-12-19", "국채", "한국", "3Y", 3.277, 0.6, "미국", "3Y", 3.794, -2.1, "일본", "3Y", 1.068, 0.1], ["2026-12-19", "국채", "한국", "5Y", 3.262, -0.1, "미국", "5Y", 3.913, 2.7, "일본", "5Y", 1.243, -2.1], ["2026-12-19", "국채", "한국", "10Y", 3.446, 2.3, "미국", "10Y", 4.127, 2.7, "일본", "10Y", 1.89, 2.9], ["2026-12-20", "국채", "한국", "2Y", 3.158, -0.4, "미국", "2Y", 3.593, -2.6, "일본", "2Y", 0.982, -0.4], ["2026-12-20", "국채", "한국", "3Y", 3.265, -1.2, "미국", "3Y", 3.795, 0.1, "일본", "3Y", 1.084, 1.6], ["2026-12-20", "국채", "한국", "5Y", 3.288, 2.6, "미국", "5Y", 3.925, 1.2, "일본", "5Y", 1.267, 2.4], ["2026-12-20", "국채", "한국", "10Y", 3.437, -0.9, "미국", "10Y", 4.121, -0.6, "일본", "10Y", 1.907, 1.7], ["2026-12-21", "국채", "한국", "2Y", 3.13, -2.8, "미국", "2Y", 3.567, -2.6, "일본", "2Y", 0.967, -1.5], ["2026-12-21", "국채", "한국", "3Y", 3.261, -0.4, "미국", "3Y", 3.822, 2.7, "일본", "3Y", 1.071, -1.3], ["2026-12-21", "국채", "한국", "5Y", 3.309, 2.1, "미국", "5Y", 3.91, -1.5, "일본", "5Y", 1.284, 1.7], ["2026-12-21", "국채", "한국", "10Y", 3.432, -0.5, "미국", "10Y", 4.115, -0.6, "일본", "10Y", 1.936, 2.9], ["2026-12-22", "국채", "한국", "2Y", 3.131, 0.1, "미국", "2Y", 3.575, 0.8, "일본", "2Y", 0.972, 0.5], ["2026-12-22", "국채", "한국", "3Y", 3.272, 1.1, "미국", "3Y", 3.794, -2.8, "일본", "3Y", 1.056, -1.5], ["2026-12-22", "국채", "한국", "5Y", 3.306, -0.3, "미국", "5Y", 3.897, -1.3, "일본", "5Y", 1.294, 1], ["2026-12-22", "국채", "한국", "10Y", 3.419, -1.3, "미국", "10Y", 4.143, 2.8, "일본", "10Y", 1.91, -2.6], ["2026-12-23", "국채", "한국", "2Y", 3.104, -2.7, "미국", "2Y", 3.551, -2.4, "일본", "2Y", 0.957, -1.5], ["2026-12-23", "국채", "한국", "3Y", 3.254, -1.8, "미국", "3Y", 3.774, -2, "일본", "3Y", 1.059, 0.3], ["2026-12-23", "국채", "한국", "5Y", 3.311, 0.5, "미국", "5Y", 3.869, -2.8, "일본", "5Y", 1.269, -2.5], ["2026-12-23", "국채", "한국", "10Y", 3.441, 2.2, "미국", "10Y", 4.161, 1.8, "일본", "10Y", 1.911, 0.1], ["2026-12-24", "국채", "한국", "2Y", 3.096, -0.8, "미국", "2Y", 3.545, -0.6, "일본", "2Y", 0.944, -1.3], ["2026-12-24", "국채", "한국", "3Y", 3.228, -2.6, "미국", "3Y", 3.793, 1.9, "일본", "3Y", 1.036, -2.3], ["2026-12-24", "국채", "한국", "5Y", 3.317, 0.6, "미국", "5Y", 3.841, -2.8, "일본", "5Y", 1.253, -1.6], ["2026-12-24", "국채", "한국", "10Y", 3.46, 1.9, "미국", "10Y", 4.151, -1, "일본", "10Y", 1.918, 0.7], ["2026-12-25", "국채", "한국", "2Y", 3.098, 0.2, "미국", "2Y", 3.539, -0.6, "일본", "2Y", 0.929, -1.5], ["2026-12-25", "국채", "한국", "3Y", 3.202, -2.6, "미국", "3Y", 3.779, -1.4, "일본", "3Y", 1.053, 1.7], ["2026-12-25", "국채", "한국", "5Y", 3.328, 1.1, "미국", "5Y", 3.832, -0.9, "일본", "5Y", 1.228, -2.5], ["2026-12-25", "국채", "한국", "10Y", 3.483, 2.3, "미국", "10Y", 4.169, 1.8, "일본", "10Y", 1.908, -1], ["2026-12-26", "국채", "한국", "2Y", 3.072, -2.6, "미국", "2Y", 3.557, 1.8, "일본", "2Y", 0.912, -1.7], ["2026-12-26", "국채", "한국", "3Y", 3.204, 0.2, "미국", "3Y", 3.77, -0.9, "일본", "3Y", 1.056, 0.3], ["2026-12-26", "국채", "한국", "5Y", 3.317, -1.1, "미국", "5Y", 3.833, 0.1, "일본", "5Y", 1.224, -0.4], ["2026-12-26", "국채", "한국", "10Y", 3.486, 0.3, "미국", "10Y", 4.149, -2, "일본", "10Y", 1.879, -2.9], ["2026-12-27", "국채", "한국", "2Y", 3.082, 1, "미국", "2Y", 3.579, 2.2, "일본", "2Y", 0.932, 2], ["2026-12-27", "국채", "한국", "3Y", 3.197, -0.7, "미국", "3Y", 3.746, -2.4, "일본", "3Y", 1.057, 0.1], ["2026-12-27", "국채", "한국", "5Y", 3.34, 2.3, "미국", "5Y", 3.817, -1.6, "일본", "5Y", 1.201, -2.3], ["2026-12-27", "국채", "한국", "10Y", 3.483, -0.3, "미국", "10Y", 4.148, -0.1, "일본", "10Y", 1.876, -0.3], ["2026-12-28", "국채", "한국", "2Y", 3.061, -2.1, "미국", "2Y", 3.596, 1.7, "일본", "2Y", 0.954, 2.2], ["2026-12-28", "국채", "한국", "3Y", 3.205, 0.8, "미국", "3Y", 3.721, -2.5, "일본", "3Y", 1.047, -1], ["2026-12-28", "국채", "한국", "5Y", 3.344, 0.4, "미국", "5Y", 3.831, 1.4, "일본", "5Y", 1.18, -2.1], ["2026-12-28", "국채", "한국", "10Y", 3.458, -2.5, "미국", "10Y", 4.163, 1.5, "일본", "10Y", 1.879, 0.3], ["2026-12-29", "국채", "한국", "2Y", 3.05, -1.1, "미국", "2Y", 3.62, 2.4, "일본", "2Y", 0.95, -0.4], ["2026-12-29", "국채", "한국", "3Y", 3.21, 0.5, "미국", "3Y", 3.72, -0.1, "일본", "3Y", 1.05, 0.3], ["2026-12-29", "국채", "한국", "5Y", 3.36, 1.6, "미국", "5Y", 3.85, 1.9, "일본", "5Y", 1.2, 2], ["2026-12-29", "국채", "한국", "10Y", 3.48, 2.2, "미국", "10Y", 4.18, 1.7, "일본", "10Y", 1.85, -2.9]], "환율": [["2026-11-30", "환율", "USD/KRW", 1487.4, 0, "JPYUSD", 147.39, 0], ["2026-12-01", "환율", "USD/KRW", 1483.5, -3.9, "JPYUSD", 147.66, 0.27], ["2026-12-02", "환율", "USD/KRW", 1475.7, -7.8, "JPYUSD", 147.33, -0.33], ["2026-12-03", "환율", "USD/KRW", 1473.3, -2.4, "JPYUSD", 147.06, -0.27], ["2026-12-04", "환율", "USD/KRW", 1468.1, -5.2, "JPYUSD", 146.86, -0.2], ["2026-12-05", "환율", "USD/KRW", 1468.1, 0, "JPYUSD", 147.06, 0.2], ["2026-12-06", "환율", "USD/KRW", 1464.8, -3.3, "JPYUSD", 146.71, -0.35], ["2026-12-07", "환율", "USD/KRW", 1468.9, 4.1, "JPYUSD", 146.42, -0.29], ["2026-12-08", "환율", "USD/KRW", 1465.8, -3.1, "JPYUSD", 146.06, -0.36], ["2026-12-09", "환율", "USD/KRW", 1462.8, -3, "JPYUSD", 145.94, -0.12], ["2026-12-10", "환율", "USD/KRW", 1458, -4.8, "JPYUSD", 145.86, -0.08], ["2026-12-11", "환율", "USD/KRW", 1450.8, -7.2, "JPYUSD", 145.97, 0.11], ["2026-12-12", "환율", "USD/KRW", 1445.4, -5.4, "JPYUSD", 146.14, 0.17], ["2026-12-13", "환율", "USD/KRW", 1439.2, -6.2, "JPYUSD", 146.4, 0.26], ["2026-12-14", "환율", "USD/KRW", 1435, -4.2, "JPYUSD", 146.28, -0.12], ["2026-12-15", "환율", "USD/KRW", 1435.4, 0.4, "JPYUSD", 146.66, 0.38], ["2026-12-16", "환율", "USD/KRW", 1429.5, -5.9, "JPYUSD", 146.81, 0.15], ["2026-12-17", "환율", "USD/KRW", 1425.8, -3.7, "JPYUSD", 146.82, 0.01], ["2026-12-18", "환율", "USD/KRW", 1432.6, 6.8, "JPYUSD", 146.73, -0.09], ["2026-12-19", "환율", "USD/KRW", 1433.5, 0.9, "JPYUSD", 147, 0.27], ["2026-12-20", "환율", "USD/KRW", 1430.9, -2.6, "JPYUSD", 147, 0], ["2026-12-21", "환율", "USD/KRW", 1430.1, -0.8, "JPYUSD", 146.94, -0.06], ["2026-12-22", "환율", "USD/KRW", 1435.9, 5.8, "JPYUSD", 147.2, 0.26], ["2026-12-23", "환율", "USD/KRW", 1429, -6.9, "JPYUSD", 146.88, -0.32], ["2026-12-24", "환율", "USD/KRW", 1434.7, 5.7, "JPYUSD", 147.23, 0.35], ["2026-12-25", "환율", "USD/KRW", 1428.1, -6.6, "JPYUSD", 147.21, -0.02], ["2026-12-26", "환율", "USD/KRW", 1432.9, 4.8, "JPYUSD", 146.96, -0.25], ["2026-12-27", "환율", "USD/KRW", 1435, 2.1, "JPYUSD", 147, 0.04], ["2026-12-28", "환율", "USD/KRW", 1442, 7, "JPYUSD", 147.19, 0.19], ["2026-12-29", "환율", "USD/KRW", 1435.2, -6.8, "JPYUSD", 146.8, -0.39]], "크레딧스프레드": [["2026-11-30", "크레딧", "당사 USD 3년물", "3Y", 4.499, 3.724, 77.5, 0], ["2026-12-01", "크레딧", "당사 USD 3년물", "3Y", 4.52, 3.742, 77.8, 0.3], ["2026-12-02", "크레딧", "당사 USD 3년물", "3Y", 4.542, 3.763, 77.9, 0.1], ["2026-12-03", "크레딧", "당사 USD 3년물", "3Y", 4.595, 3.792, 80.3, 2.4], ["2026-12-04", "크레딧", "당사 USD 3년물", "3Y", 4.627, 3.811, 81.6, 1.3], ["2026-12-05", "크레딧", "당사 USD 3년물", "3Y", 4.625, 3.794, 83.1, 1.5], ["2026-12-06", "크레딧", "당사 USD 3년물", "3Y", 4.637, 3.784, 85.3, 2.2], ["2026-12-07", "크레딧", "당사 USD 3년물", "3Y", 4.653, 3.801, 85.2, -0.1], ["2026-12-08", "크레딧", "당사 USD 3년물", "3Y", 4.679, 3.803, 87.6, 2.4], ["2026-12-09", "크레딧", "당사 USD 3년물", "3Y", 4.712, 3.819, 89.3, 1.7], ["2026-12-10", "크레딧", "당사 USD 3년물", "3Y", 4.687, 3.799, 88.8, -0.5], ["2026-12-11", "크레딧", "당사 USD 3년물", "3Y", 4.671, 3.791, 88.0, -0.8], ["2026-12-12", "크레딧", "당사 USD 3년물", "3Y", 4.634, 3.777, 85.7, -2.3], ["2026-12-13", "크레딧", "당사 USD 3년물", "3Y", 4.62, 3.788, 83.2, -2.5], ["2026-12-14", "크레딧", "당사 USD 3년물", "3Y", 4.665, 3.81, 85.5, 2.3], ["2026-12-15", "크레딧", "당사 USD 3년물", "3Y", 4.685, 3.839, 84.6, -0.9], ["2026-12-16", "크레딧", "당사 USD 3년물", "3Y", 4.671, 3.841, 83.0, -1.6], ["2026-12-17", "크레딧", "당사 USD 3년물", "3Y", 4.663, 3.812, 85.1, 2.1], ["2026-12-18", "크레딧", "당사 USD 3년물", "3Y", 4.676, 3.815, 86.1, 1.0], ["2026-12-19", "크레딧", "당사 USD 3년물", "3Y", 4.675, 3.794, 88.1, 2.0], ["2026-12-20", "크레딧", "당사 USD 3년물", "3Y", 4.661, 3.795, 86.6, -1.5], ["2026-12-21", "크레딧", "당사 USD 3년물", "3Y", 4.682, 3.822, 86.0, -0.6], ["2026-12-22", "크레딧", "당사 USD 3년물", "3Y", 4.653, 3.794, 85.9, -0.1], ["2026-12-23", "크레딧", "당사 USD 3년물", "3Y", 4.649, 3.774, 87.5, 1.6], ["2026-12-24", "크레딧", "당사 USD 3년물", "3Y", 4.663, 3.793, 87.0, -0.5], ["2026-12-25", "크레딧", "당사 USD 3년물", "3Y", 4.649, 3.779, 87.0, 0.0], ["2026-12-26", "크레딧", "당사 USD 3년물", "3Y", 4.642, 3.77, 87.2, 0.2], ["2026-12-27", "크레딧", "당사 USD 3년물", "3Y", 4.597, 3.746, 85.1, -2.1], ["2026-12-28", "크레딧", "당사 USD 3년물", "3Y", 4.569, 3.721, 84.8, -0.3], ["2026-12-29", "크레딧", "당사 USD 3년물", "3Y", 4.57, 3.72, 85.0, 0.2], ["2026-11-30", "크레딧", "당사 USD 5년물", "5Y", 4.832, 3.796, 103.6, 0], ["2026-12-01", "크레딧", "당사 USD 5년물", "5Y", 4.851, 3.821, 103.0, -0.6], ["2026-12-02", "크레딧", "당사 USD 5년물", "5Y", 4.882, 3.831, 105.1, 2.1], ["2026-12-03", "크레딧", "당사 USD 5년물", "5Y", 4.862, 3.806, 105.6, 0.5], ["2026-12-04", "크레딧", "당사 USD 5년물", "5Y", 4.856, 3.824, 103.2, -2.4], ["2026-12-05", "크레딧", "당사 USD 5년물", "5Y", 4.867, 3.833, 103.4, 0.2], ["2026-12-06", "크레딧", "당사 USD 5년물", "5Y", 4.845, 3.832, 101.3, -2.1], ["2026-12-07", "크레딧", "당사 USD 5년물", "5Y", 4.88, 3.852, 102.8, 1.5], ["2026-12-08", "크레딧", "당사 USD 5년물", "5Y", 4.929, 3.876, 105.3, 2.5], ["2026-12-09", "크레딧", "당사 USD 5년물", "5Y", 4.918, 3.883, 103.5, -1.8], ["2026-12-10", "크레딧", "당사 USD 5년물", "5Y", 4.878, 3.866, 101.2, -2.3], ["2026-12-11", "크레딧", "당사 USD 5년물", "5Y", 4.865, 3.847, 101.8, 0.6], ["2026-12-12", "크레딧", "당사 USD 5년물", "5Y", 4.832, 3.831, 100.1, -1.7], ["2026-12-13", "크레딧", "당사 USD 5년물", "5Y", 4.82, 3.814, 100.6, 0.5], ["2026-12-14", "크레딧", "당사 USD 5년물", "5Y", 4.798, 3.806, 99.2, -1.4], ["2026-12-15", "크레딧", "당사 USD 5년물", "5Y", 4.848, 3.834, 101.4, 2.2], ["2026-12-16", "크레딧", "당사 USD 5년물", "5Y", 4.887, 3.863, 102.4, 1.0], ["2026-12-17", "크레딧", "당사 USD 5년물", "5Y", 4.927, 3.889, 103.8, 1.4], ["2026-12-18", "크레딧", "당사 USD 5년물", "5Y", 4.933, 3.886, 104.7, 0.9], ["2026-12-19", "크레딧", "당사 USD 5년물", "5Y", 4.95, 3.913, 103.7, -1.0], ["2026-12-20", "크레딧", "당사 USD 5년물", "5Y", 4.945, 3.925, 102.0, -1.7], ["2026-12-21", "크레딧", "당사 USD 5년물", "5Y", 4.905, 3.91, 99.5, -2.5], ["2026-12-22", "크레딧", "당사 USD 5년물", "5Y", 4.867, 3.897, 97.0, -2.5], ["2026-12-23", "크레딧", "당사 USD 5년물", "5Y", 4.85, 3.869, 98.1, 1.1], ["2026-12-24", "크레딧", "당사 USD 5년물", "5Y", 4.824, 3.841, 98.3, 0.2], ["2026-12-25", "크레딧", "당사 USD 5년물", "5Y", 4.807, 3.832, 97.5, -0.8], ["2026-12-26", "크레딧", "당사 USD 5년물", "5Y", 4.808, 3.833, 97.5, 0.0], ["2026-12-27", "크레딧", "당사 USD 5년물", "5Y", 4.785, 3.817, 96.8, -0.7], ["2026-12-28", "크레딧", "당사 USD 5년물", "5Y", 4.798, 3.831, 96.7, -0.1], ["2026-12-29", "크레딧", "당사 USD 5년물", "5Y", 4.8, 3.85, 95.0, -1.7]]};
+function sheetRowsOptional(wb, name) {
+  return wb.Sheets[name] ? sheetRows(wb, name) : [];
+}
+
+function parseCredit(rows) {
+  return rows.map(r => ({
+    기준일: String(r[0]).trim(), 종목: String(r[2]).trim(), 만기: String(r[3]).trim(),
+    금리: Number(r[4]), 벤치마크: Number(r[5]), 스프레드: Number(r[6]), 전일대비: Number(r[7])
+  }));
+}
+
+let usingEmbedded = false;
 
 async function loadData() {
-  // 캐시 때문에 예전 파일이 보이는 것을 막기 위해 시간값을 붙임
-  const res = await fetch(DATA_FILE + "?t=" + Date.now(), { cache: "no-store" });
-  if (!res.ok) throw new Error(`${DATA_FILE} 파일을 찾을 수 없습니다 (${res.status})`);
-  return parseCSV(await res.text());
+  try {
+    // 캐시 때문에 예전 파일이 보이는 것을 막기 위해 시간값을 붙임
+    const res = await fetch(DATA_FILE + "?t=" + Date.now(), { cache: "no-store" });
+    if (!res.ok) throw new Error(`${DATA_FILE} 파일을 찾을 수 없습니다 (${res.status})`);
+    const wb = XLSX.read(await res.arrayBuffer(), { type: "array" });
+    return {
+      bonds: parseBonds(sheetRows(wb, "국채")),
+      fx: parseFx(sheetRows(wb, "환율")),
+      credit: parseCredit(sheetRowsOptional(wb, "크레딧스프레드"))
+    };
+  } catch (err) {
+    if (EMBEDDED_ROWS) {
+      usingEmbedded = true;
+      return { bonds: parseBonds(EMBEDDED_ROWS["국채"]), fx: parseFx(EMBEDDED_ROWS["환율"]), credit: parseCredit(EMBEDDED_ROWS["크레딧스프레드"] || []) };
+    }
+    throw err;
+  }
 }
 
-function buildModel(rows) {
-  const dates = [...new Set(rows.map(r => r.기준일))].sort();
+function buildModel(data) {
+  const dates = [...new Set(data.bonds.map(b => b.기준일))].sort();
   const latest = dates[dates.length - 1];
-  const find = (date, gubun, country, tenor) =>
-    rows.find(r => r.기준일 === date && r.구분 === gubun && r.국가 === country && r.만기 === tenor);
-  return { rows, dates, latest, find };
+  const bond = (date, country, tenor) =>
+    data.bonds.find(b => b.기준일 === date && b.국가 === country && b.만기 === tenor);
+  const fx = (date, pair) => data.fx.find(f => f.기준일 === date && f.통화쌍 === pair);
+  const credit = data.credit || [];
+  const creditRow = (date, name) => credit.find(c => c.기준일 === date && c.종목 === name);
+  const creditNames = [...new Set(credit.map(c => c.종목))];
+  return { dates, latest, bond, fx, credit, creditRow, creditNames };
 }
 
 /* ============================================================
@@ -143,19 +230,23 @@ const shortDate = d => d.slice(5).replace("-", "/");
 
 function renderKpis(m) {
   const cards = [];
-  FX_NAMES.forEach(n => {
-    const r = m.find(m.latest, "환율", n, "-");
-    if (!r) return;
-    const prev = r.값 - r.전일대비;
-    const pct = prev ? (r.전일대비 / prev) * 100 : 0;
-    cards.push({ name: n, value: fmtNum(r.값), unit: "원", chg: r.전일대비,
-                 sub: `${sgn(r.전일대비)} ${fmtNum(Math.abs(r.전일대비))} (${pct > 0 ? "+" : ""}${pct.toFixed(2)}%)` });
-  });
+  const usd = m.fx(m.latest, "USD/KRW");
+  if (usd) {
+    const prev = usd.값 - usd.전일대비;
+    const pct = prev ? (usd.전일대비 / prev) * 100 : 0;
+    cards.push({ name: "USD/KRW", value: fmtNum(usd.값), unit: "원", chg: usd.전일대비,
+                 sub: `${sgn(usd.전일대비)} ${fmtNum(Math.abs(usd.전일대비))} (${pct > 0 ? "+" : ""}${pct.toFixed(2)}%)` });
+  }
+  const jpy = m.fx(m.latest, "JPYUSD");
+  if (jpy) {
+    cards.push({ name: "JPYUSD (엔/달러)", value: fmtNum(jpy.값), unit: "엔", chg: jpy.전일대비,
+                 sub: `${sgn(jpy.전일대비)} ${fmtNum(Math.abs(jpy.전일대비))}` });
+  }
   COUNTRIES.forEach(c => {
-    const r = m.find(m.latest, "국채", c.name, "10Y");
-    if (!r) return;
-    cards.push({ name: `${c.name} 10년 국채`, value: fmtNum(r.값), unit: "%", chg: r.전일대비,
-                 sub: `${sgn(r.전일대비)} ${Math.abs(r.전일대비)}bp` });
+    const b = m.bond(m.latest, c.name, "10Y");
+    if (!b) return;
+    cards.push({ name: `${c.name} 10년 국채`, value: fmtNum(b.값), unit: "%", chg: b.전일대비,
+                 sub: `${sgn(b.전일대비)} ${Math.abs(b.전일대비)}bp` });
   });
   document.getElementById("kpis").innerHTML = cards.map(k => `
     <div class="kpi">
@@ -168,12 +259,12 @@ function renderKpis(m) {
 function renderBondPanels(m) {
   document.getElementById("bondPanels").innerHTML = COUNTRIES.map(c => {
     const rows = TENORS.map(t => {
-      const r = m.find(m.latest, "국채", c.name, t);
-      if (!r) return "";
+      const b = m.bond(m.latest, c.name, t);
+      if (!b) return "";
       return `<tr>
         <td>${t}</td>
-        <td class="num">${fmtNum(r.값)}</td>
-        <td class="num ${cls(r.전일대비)}">${r.전일대비 > 0 ? "+" : ""}${r.전일대비}</td>
+        <td class="num">${fmtNum(b.값)}</td>
+        <td class="num ${cls(b.전일대비)}">${b.전일대비 > 0 ? "+" : ""}${b.전일대비}</td>
       </tr>`;
     }).join("");
     return `
@@ -194,7 +285,7 @@ function drawCurve(m) {
       labels: TENORS,
       datasets: COUNTRIES.map(c => ({
         label: c.name,
-        data: TENORS.map(t => { const r = m.find(m.latest, "국채", c.name, t); return r ? r.값 : null; }),
+        data: TENORS.map(t => { const b = m.bond(m.latest, c.name, t); return b ? b.값 : null; }),
         borderColor: c.color, backgroundColor: c.color, tension: 0.3, spanGaps: true
       }))
     },
@@ -207,16 +298,20 @@ function drawCurve(m) {
 
 function drawYieldTrend(m) {
   const dates = m.dates.slice(-30);
+  const datasets = [];
+  COUNTRIES.filter(c => c.name !== "일본").forEach(c => {
+    [["3Y", [6, 4]], ["10Y", []]].forEach(([t, dash]) => {
+      datasets.push({
+        label: `${c.name} ${t}`,
+        data: dates.map(d => { const b = m.bond(d, c.name, t); return b ? b.값 : null; }),
+        borderColor: c.color, backgroundColor: c.color, tension: 0.3, pointRadius: 0, spanGaps: true,
+        borderDash: dash
+      });
+    });
+  });
   new Chart(document.getElementById("yieldChart"), {
     type: "line",
-    data: {
-      labels: dates.map(shortDate),
-      datasets: COUNTRIES.map(c => ({
-        label: `${c.name} 10Y`,
-        data: dates.map(d => { const r = m.find(d, "국채", c.name, "10Y"); return r ? r.값 : null; }),
-        borderColor: c.color, backgroundColor: c.color, tension: 0.3, pointRadius: 0, spanGaps: true
-      }))
-    },
+    data: { labels: dates.map(shortDate), datasets },
     options: {
       plugins: { legend: { position: "bottom" } },
       scales: { y: { title: { display: true, text: "금리(%)" } } }
@@ -224,33 +319,115 @@ function drawYieldTrend(m) {
   });
 }
 
-function drawFx(m) {
+function drawFxLine(canvasId, m, pair, color, fill, fmt) {
+  const dates = m.dates.slice(-30);
+  new Chart(document.getElementById(canvasId), {
+    type: "line",
+    data: {
+      labels: dates.map(shortDate),
+      datasets: [{
+        label: pair,
+        data: dates.map(d => { const f = m.fx(d, pair); return f ? f.값 : null; }),
+        borderColor: color, backgroundColor: fill, fill: true, tension: 0.3, pointRadius: 0, spanGaps: true
+      }]
+    },
+    options: {
+      plugins: { legend: { display: false } },
+      scales: { y: { ticks: { callback: fmt } } }
+    }
+  });
+}
+
+function renderCredit(m) {
+  const rows = m.creditNames.map(n => {
+    const r = m.creditRow(m.latest, n);
+    if (!r) return "";
+    return `<tr>
+      <td>${n}</td><td>${r.만기}</td>
+      <td class="num">${fmtNum(r.금리, 3)}</td>
+      <td class="num">${fmtNum(r.벤치마크, 3)}</td>
+      <td class="num"><b>${fmtNum(r.스프레드, 1)}</b></td>
+      <td class="num ${cls(r.전일대비)}">${r.전일대비 > 0 ? "+" : ""}${r.전일대비}</td>
+    </tr>`;
+  }).join("");
+  document.getElementById("creditTbl").innerHTML = rows || `<tr><td colspan="6">데이터 없음</td></tr>`;
+}
+
+function drawCredit(m) {
+  const dates = m.dates.slice(-30);
+  const palette = ["#d62828", "#1f3a68", "#2a9d8f", "#ffb703"];
+  new Chart(document.getElementById("creditChart"), {
+    type: "line",
+    data: {
+      labels: dates.map(shortDate),
+      datasets: m.creditNames.map((n, i) => ({
+        label: n,
+        data: dates.map(d => { const r = m.creditRow(d, n); return r ? r.스프레드 : null; }),
+        borderColor: palette[i % palette.length], backgroundColor: palette[i % palette.length],
+        tension: 0.3, pointRadius: 0, spanGaps: true
+      }))
+    },
+    options: {
+      plugins: { legend: { position: "bottom" } },
+      scales: { y: { title: { display: true, text: "스프레드(bp)" } } }
+    }
+  });
+}
+
+function drawFxDual(m) {
   const dates = m.dates.slice(-30);
   new Chart(document.getElementById("fxChart"), {
     type: "line",
     data: {
       labels: dates.map(shortDate),
-      datasets: [{
-        label: "USD/KRW",
-        data: dates.map(d => { const r = m.find(d, "환율", "USD/KRW", "-"); return r ? r.값 : null; }),
-        borderColor: "#1f3a68", backgroundColor: "rgba(31,58,104,0.08)",
-        fill: true, tension: 0.3, pointRadius: 0, spanGaps: true
-      }]
+      datasets: [
+        {
+          label: "원/달러 (USD/KRW, 원)", yAxisID: "y",
+          data: dates.map(d => { const f = m.fx(d, "USD/KRW"); return f ? f.값 : null; }),
+          borderColor: "#1f3a68", backgroundColor: "#1f3a68", tension: 0.3, pointRadius: 0, spanGaps: true
+        },
+        {
+          label: "엔/달러 (JPYUSD, 엔)", yAxisID: "y1",
+          data: dates.map(d => { const f = m.fx(d, "JPYUSD"); return f ? f.값 : null; }),
+          borderColor: "#2a9d8f", backgroundColor: "#2a9d8f", tension: 0.3, pointRadius: 0, spanGaps: true
+        }
+      ]
     },
     options: {
-      plugins: { legend: { display: false } },
-      scales: { y: { ticks: { callback: v => v.toLocaleString("ko-KR") } } }
+      interaction: { mode: "index", intersect: false },
+      plugins: { legend: { position: "bottom" } },
+      scales: {
+        y: {
+          position: "left",
+          title: { display: true, text: "원/달러 (원)" },
+          ticks: { callback: v => v.toLocaleString("ko-KR") }
+        },
+        y1: {
+          position: "right",
+          title: { display: true, text: "엔/달러 (엔)" },
+          grid: { drawOnChartArea: false }
+        }
+      }
     }
   });
 }
 
 function render(m) {
-  document.getElementById("asOf").textContent = `기준: ${m.latest} 장 마감 (누적 ${m.dates.length}일)`;
+  document.getElementById("asOf").textContent = `기준: ${m.latest} 장 마감 (누적 ${m.dates.length}일)` + (usingEmbedded ? " · 내장 샘플 표시 중" : "");
   renderKpis(m);
   renderBondPanels(m);
   drawCurve(m);
   drawYieldTrend(m);
-  drawFx(m);
+  drawFxDual(m);
+  renderCredit(m);
+  drawCredit(m);
+}
+
+/* ============================================================
+   PDF 저장: 인쇄 창을 열고, 사용자가 'PDF로 저장'을 고르면 됨
+   ============================================================ */
+function exportPdf() {
+  window.print();
 }
 
 /* ============================================================
@@ -259,12 +436,12 @@ function render(m) {
 document.getElementById("badge").style.display = SHOW_SAMPLE_BADGE ? "" : "none";
 
 loadData()
-  .then(rows => render(buildModel(rows)))
+  .then(data => render(buildModel(data)))
   .catch(err => {
     const box = document.getElementById("error");
     box.style.display = "block";
     box.textContent = "데이터를 불러오지 못했습니다. " + err.message +
-      " (GitHub에 data.csv와 index.html이 같은 폴더에 있는지 확인하세요. 파일을 바로 더블클릭해서 여는 경우에도 불러오지 못합니다.)";
+      " (GitHub에 data.xlsx와 index.html이 같은 위치에 있는지 확인하세요.)";
     document.getElementById("asOf").textContent = "데이터 없음";
   });
 </script>
