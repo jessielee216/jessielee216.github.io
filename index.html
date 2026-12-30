@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>마켓데일리</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<style>
+  :root {
+    --bg: #f4f6fa; --card: #ffffff; --text: #1d2433; --sub: #6b7280;
+    --up: #d62828; --down: #1565c0; --line: #e5e8ef; --accent: #1f3a68;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: "Pretendard", "Malgun Gothic", -apple-system, sans-serif;
+         background: var(--bg); color: var(--text); }
+  header { background: var(--accent); color: #fff; padding: 20px 28px;
+           display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
+  header h1 { margin: 0; font-size: 22px; }
+  header .meta { font-size: 13px; opacity: .85; }
+  .badge { display: inline-block; background: #ffb703; color: #1d2433; font-size: 12px;
+           padding: 3px 8px; border-radius: 4px; margin-left: 8px; font-weight: 600; }
+  main { max-width: 1200px; margin: 0 auto; padding: 24px; }
+  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
+  .kpi { background: var(--card); border-radius: 10px; padding: 16px; border: 1px solid var(--line); }
+  .kpi .name { font-size: 13px; color: var(--sub); }
+  .kpi .value { font-size: 22px; font-weight: 700; margin: 6px 0 2px; }
+  .kpi .chg { font-size: 13px; font-weight: 600; }
+  .up { color: var(--up); } .down { color: var(--down); }
+  .grid2 { display: grid; grid-template-columns: 2fr 1fr; gap: 16px; margin-top: 20px; }
+  @media (max-width: 860px) { .grid2 { grid-template-columns: 1fr; } }
+  .panel { background: var(--card); border-radius: 10px; padding: 18px; border: 1px solid var(--line); }
+  .panel h2 { font-size: 16px; margin: 0 0 12px; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { text-align: left; padding: 9px 6px; border-bottom: 1px solid var(--line); }
+  th { color: var(--sub); font-weight: 600; font-size: 13px; }
+  td.num, th.num { text-align: right; }
+  footer { font-size: 12px; color: var(--sub); margin-top: 24px; line-height: 1.6; }
+</style>
+</head>
+<body>
+
+<header>
+  <div>
+    <h1>마켓데일리 <span class="badge" id="sampleBadge">샘플 데이터</span></h1>
+    <div class="meta" id="asOf"></div>
+  </div>
+  <div class="meta">주요 시장 지표 일간 요약</div>
+</header>
+
+<main>
+  <section class="kpis" id="kpis"></section>
+
+  <div class="grid2">
+    <section class="panel">
+      <h2>원/달러 환율 추이 (최근 30일)</h2>
+      <canvas id="fxChart" height="120"></canvas>
+    </section>
+    <section class="panel">
+      <h2>주요 지표</h2>
+      <table>
+        <thead><tr><th>지표</th><th class="num">현재값</th><th class="num">등락</th></tr></thead>
+        <tbody id="tbl"></tbody>
+      </table>
+    </section>
+  </div>
+
+  <footer>
+    데이터 출처 예시: 한국은행 ECOS(국고채·기준금리·환율), FRED(미국 금리·지수), 한국거래소(KOSPI).<br>
+    본 페이지는 시안이며 표시된 수치는 임의 샘플입니다. 실제 투자 판단의 근거로 사용하지 마십시오.
+  </footer>
+</main>
+
+<script>
+/* ============================================================
+   1) 데이터 설정
+   - 지금은 샘플 데이터(SAMPLE)로 렌더링합니다.
+   - 실제 공개 API 키를 발급받아 fetchLive()를 채우면 실데이터로 바뀝니다.
+   ============================================================ */
+const SAMPLE = {
+  asOf: "2026-12-29 장 마감 기준",
+  kpis: [
+    { name: "USD/KRW",        value: 1435.2, chg: 3.8,   unit: "원",  pct: 0.27 },
+    { name: "KOSPI",          value: 2612.4, chg: -18.6, unit: "pt",  pct: -0.71 },
+    { name: "국고채 3년",      value: 3.21,   chg: 0.02,  unit: "%",   pct: null },
+    { name: "미국 10년물",     value: 4.18,   chg: -0.03, unit: "%",   pct: null },
+    { name: "WTI",            value: 71.4,   chg: 0.9,   unit: "$",   pct: 1.28 },
+    { name: "금 (USD/oz)",    value: 2638.0, chg: 12.5,  unit: "$",   pct: 0.48 }
+  ],
+  table: [
+    { name: "기준금리 (한국)",   value: "2.50%", chg: "동결" },
+    { name: "국고채 10년",       value: "3.48%", chg: "+0.01%p" },
+    { name: "회사채 AA- 3년",    value: "3.95%", chg: "+0.02%p" },
+    { name: "미국 2년물",        value: "3.62%", chg: "-0.02%p" },
+    { name: "DXY (달러지수)",     value: "98.7",  chg: "-0.3" }
+  ]
+};
+
+// 30일 환율 샘플 시계열 (랜덤워크)
+function makeSeries(start, n, vol) {
+  const out = []; let v = start;
+  for (let i = 0; i < n; i++) { v += (Math.random() - 0.5) * vol; out.push(+v.toFixed(2)); }
+  return out;
+}
+
+/* 실데이터 연결 자리 (예: 한국은행 ECOS StatisticSearch)
+   async function fetchLive() {
+     const KEY = "여기에_발급받은_키";
+     const url = `https://ecos.bok.or.kr/api/StatisticSearch/${KEY}/json/kr/1/30/...`;
+     const res = await fetch(url);
+     const json = await res.json();
+     // json을 SAMPLE과 같은 구조로 변환해서 render() 호출
+   }
+*/
+
+/* ============================================================
+   2) 렌더링
+   ============================================================ */
+function fmt(v) {
+  return typeof v === "number" ? v.toLocaleString("ko-KR", { maximumFractionDigits: 2 }) : v;
+}
+function cls(n) { return n > 0 ? "up" : n < 0 ? "down" : ""; }
+function sign(n) { return n > 0 ? "▲" : n < 0 ? "▼" : "-"; }
+
+function render(d) {
+  document.getElementById("asOf").textContent = "기준: " + d.asOf;
+
+  document.getElementById("kpis").innerHTML = d.kpis.map(k => `
+    <div class="kpi">
+      <div class="name">${k.name}</div>
+      <div class="value">${fmt(k.value)} <span style="font-size:13px;color:var(--sub)">${k.unit === "%" ? "%" : ""}</span></div>
+      <div class="chg ${cls(k.chg)}">${sign(k.chg)} ${Math.abs(k.chg)}${k.pct !== null ? ` (${k.pct > 0 ? "+" : ""}${k.pct}%)` : ""}</div>
+    </div>`).join("");
+
+  document.getElementById("tbl").innerHTML = d.table.map(r => `
+    <tr><td>${r.name}</td><td class="num">${r.value}</td><td class="num">${r.chg}</td></tr>`).join("");
+}
+
+function drawFx() {
+  const labels = Array.from({ length: 30 }, (_, i) => {
+    const dt = new Date(); dt.setDate(dt.getDate() - (29 - i));
+    return `${dt.getMonth() + 1}/${dt.getDate()}`;
+  });
+  new Chart(document.getElementById("fxChart"), {
+    type: "line",
+    data: {
+      labels,
+      datasets: [{
+        label: "USD/KRW (샘플)",
+        data: makeSeries(1430, 30, 8),
+        borderColor: "#1f3a68",
+        backgroundColor: "rgba(31,58,104,0.08)",
+        fill: true, tension: 0.3, pointRadius: 0
+      }]
+    },
+    options: {
+      plugins: { legend: { display: false } },
+      scales: { y: { ticks: { callback: v => v.toLocaleString("ko-KR") } } }
+    }
+  });
+}
+
+render(SAMPLE);
+drawFx();
+</script>
+</body>
+</html>
