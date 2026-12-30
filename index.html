@@ -26,14 +26,18 @@
   .kpi .value { font-size: 22px; font-weight: 700; margin: 6px 0 2px; }
   .kpi .chg { font-size: 13px; font-weight: 600; }
   .up { color: var(--up); } .down { color: var(--down); }
-  .grid2 { display: grid; grid-template-columns: 2fr 1fr; gap: 16px; margin-top: 20px; }
-  @media (max-width: 860px) { .grid2 { grid-template-columns: 1fr; } }
+  .section-title { font-size: 16px; margin: 24px 0 0; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 16px; }
+  .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-top: 16px; }
+  @media (max-width: 860px) { .grid2, .grid3 { grid-template-columns: 1fr; } }
   .panel { background: var(--card); border-radius: 10px; padding: 18px; border: 1px solid var(--line); }
   .panel h2 { font-size: 16px; margin: 0 0 12px; }
+  .panel .note { font-size: 12px; color: var(--sub); margin: -6px 0 10px; }
   table { width: 100%; border-collapse: collapse; font-size: 14px; }
-  th, td { text-align: left; padding: 9px 6px; border-bottom: 1px solid var(--line); }
+  th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--line); }
   th { color: var(--sub); font-weight: 600; font-size: 13px; }
   td.num, th.num { text-align: right; }
+  #error { display: none; background: #fff3cd; color: #664d03; padding: 12px 16px; border-radius: 8px; margin-bottom: 16px; font-size: 14px; }
   footer { font-size: 12px; color: var(--sub); margin-top: 24px; line-height: 1.6; }
 </style>
 </head>
@@ -41,115 +45,196 @@
 
 <header>
   <div>
-    <h1>마켓데일리 <span class="badge" id="sampleBadge">샘플 데이터</span></h1>
+    <h1>마켓데일리 <span class="badge" id="badge">샘플 데이터</span></h1>
     <div class="meta" id="asOf"></div>
   </div>
-  <div class="meta">주요 시장 지표 일간 요약</div>
+  <div class="meta">금리 · 환율 일간 요약</div>
 </header>
 
 <main>
+  <div id="error"></div>
+
   <section class="kpis" id="kpis"></section>
+
+  <h2 class="section-title">국채 금리</h2>
+  <div class="grid3" id="bondPanels"></div>
+
+  <div class="grid2">
+    <section class="panel">
+      <h2>만기별 금리 곡선</h2>
+      <p class="note">같은 날 기준, 만기가 길어질수록 금리가 어떻게 변하는지 보여줍니다.</p>
+      <canvas id="curveChart"></canvas>
+    </section>
+    <section class="panel">
+      <h2>10년물 금리 추이 (최근 30일)</h2>
+      <canvas id="yieldChart"></canvas>
+    </section>
+  </div>
 
   <div class="grid2">
     <section class="panel">
       <h2>원/달러 환율 추이 (최근 30일)</h2>
-      <canvas id="fxChart" height="120"></canvas>
-    </section>
-    <section class="panel">
-      <h2>주요 지표</h2>
-      <table>
-        <thead><tr><th>지표</th><th class="num">현재값</th><th class="num">등락</th></tr></thead>
-        <tbody id="tbl"></tbody>
-      </table>
+      <canvas id="fxChart"></canvas>
     </section>
   </div>
 
   <footer>
-    데이터 출처 예시: 한국은행 ECOS(국고채·기준금리·환율), FRED(미국 금리·지수), 한국거래소(KOSPI).<br>
-    본 페이지는 시안이며 표시된 수치는 임의 샘플입니다. 실제 투자 판단의 근거로 사용하지 마십시오.
+    데이터 출처 예시: 한국은행 ECOS(국고채·환율), FRED(미국 국채), 일본 재무성 또는 공개 금리 데이터(일본 국채).<br>
+    본 페이지는 시안이며 표시된 수치는 샘플입니다. 실제 투자 판단의 근거로 사용하지 마십시오.
   </footer>
 </main>
 
 <script>
 /* ============================================================
-   1) 데이터 설정
-   - 지금은 샘플 데이터(SAMPLE)로 렌더링합니다.
-   - 실제 공개 API 키를 발급받아 fetchLive()를 채우면 실데이터로 바뀝니다.
+   설정
    ============================================================ */
-const SAMPLE = {
-  asOf: "2026-12-29 장 마감 기준",
-  kpis: [
-    { name: "USD/KRW",        value: 1435.2, chg: 3.8,   unit: "원",  pct: 0.27 },
-    { name: "KOSPI",          value: 2612.4, chg: -18.6, unit: "pt",  pct: -0.71 },
-    { name: "국고채 3년",      value: 3.21,   chg: 0.02,  unit: "%",   pct: null },
-    { name: "미국 10년물",     value: 4.18,   chg: -0.03, unit: "%",   pct: null },
-    { name: "WTI",            value: 71.4,   chg: 0.9,   unit: "$",   pct: 1.28 },
-    { name: "금 (USD/oz)",    value: 2638.0, chg: 12.5,  unit: "$",   pct: 0.48 }
-  ],
-  table: [
-    { name: "기준금리 (한국)",   value: "2.50%", chg: "동결" },
-    { name: "국고채 10년",       value: "3.48%", chg: "+0.01%p" },
-    { name: "회사채 AA- 3년",    value: "3.95%", chg: "+0.02%p" },
-    { name: "미국 2년물",        value: "3.62%", chg: "-0.02%p" },
-    { name: "DXY (달러지수)",     value: "98.7",  chg: "-0.3" }
-  ]
-};
+const SHOW_SAMPLE_BADGE = true;   // 실제 데이터를 넣으면 false로 바꾸세요
+const DATA_FILE = "data.csv";     // 엑셀에서 저장해 올리는 파일 이름
 
-// 30일 환율 샘플 시계열 (랜덤워크)
-function makeSeries(start, n, vol) {
-  const out = []; let v = start;
-  for (let i = 0; i < n; i++) { v += (Math.random() - 0.5) * vol; out.push(+v.toFixed(2)); }
-  return out;
-}
-
-/* 실데이터 연결 자리 (예: 한국은행 ECOS StatisticSearch)
-   async function fetchLive() {
-     const KEY = "여기에_발급받은_키";
-     const url = `https://ecos.bok.or.kr/api/StatisticSearch/${KEY}/json/kr/1/30/...`;
-     const res = await fetch(url);
-     const json = await res.json();
-     // json을 SAMPLE과 같은 구조로 변환해서 render() 호출
-   }
-*/
+const COUNTRIES = [
+  { name: "한국", flag: "🇰🇷", color: "#d62828" },
+  { name: "미국", flag: "🇺🇸", color: "#1f3a68" },
+  { name: "일본", flag: "🇯🇵", color: "#2a9d8f" }
+];
+const TENORS = ["2Y", "3Y", "5Y", "10Y"];
+const FX_NAMES = ["USD/KRW", "JPY/KRW(100엔)"];
 
 /* ============================================================
-   2) 렌더링
+   CSV 읽기
+   - 첫 줄은 열 이름: 기준일,구분,국가,만기,값,전일대비
+   - 값과 전일대비는 숫자만 (천단위 쉼표 없이)
+   - 국채 전일대비는 bp 단위, 환율 전일대비는 원 단위
    ============================================================ */
-function fmt(v) {
-  return typeof v === "number" ? v.toLocaleString("ko-KR", { maximumFractionDigits: 2 }) : v;
+function parseCSV(text) {
+  const lines = text.replace(/^\uFEFF/, "").trim().split(/\r?\n/);
+  const header = lines[0].split(",").map(s => s.trim());
+  return lines.slice(1).filter(l => l.trim()).map(line => {
+    const cells = line.split(",").map(s => s.trim());
+    const row = {};
+    header.forEach((h, i) => { row[h] = cells[i] ?? ""; });
+    row.값 = Number(row.값);
+    row.전일대비 = Number(row.전일대비);
+    return row;
+  });
 }
-function cls(n) { return n > 0 ? "up" : n < 0 ? "down" : ""; }
-function sign(n) { return n > 0 ? "▲" : n < 0 ? "▼" : "-"; }
 
-function render(d) {
-  document.getElementById("asOf").textContent = "기준: " + d.asOf;
+async function loadData() {
+  // 캐시 때문에 예전 파일이 보이는 것을 막기 위해 시간값을 붙임
+  const res = await fetch(DATA_FILE + "?t=" + Date.now(), { cache: "no-store" });
+  if (!res.ok) throw new Error(`${DATA_FILE} 파일을 찾을 수 없습니다 (${res.status})`);
+  return parseCSV(await res.text());
+}
 
-  document.getElementById("kpis").innerHTML = d.kpis.map(k => `
+function buildModel(rows) {
+  const dates = [...new Set(rows.map(r => r.기준일))].sort();
+  const latest = dates[dates.length - 1];
+  const find = (date, gubun, country, tenor) =>
+    rows.find(r => r.기준일 === date && r.구분 === gubun && r.국가 === country && r.만기 === tenor);
+  return { rows, dates, latest, find };
+}
+
+/* ============================================================
+   화면 그리기
+   ============================================================ */
+const fmtNum = (v, d = 2) => Number(v).toLocaleString("ko-KR", { minimumFractionDigits: d, maximumFractionDigits: d });
+const cls = n => n > 0 ? "up" : n < 0 ? "down" : "";
+const sgn = n => n > 0 ? "▲" : n < 0 ? "▼" : "-";
+const shortDate = d => d.slice(5).replace("-", "/");
+
+function renderKpis(m) {
+  const cards = [];
+  FX_NAMES.forEach(n => {
+    const r = m.find(m.latest, "환율", n, "-");
+    if (!r) return;
+    const prev = r.값 - r.전일대비;
+    const pct = prev ? (r.전일대비 / prev) * 100 : 0;
+    cards.push({ name: n, value: fmtNum(r.값), unit: "원", chg: r.전일대비,
+                 sub: `${sgn(r.전일대비)} ${fmtNum(Math.abs(r.전일대비))} (${pct > 0 ? "+" : ""}${pct.toFixed(2)}%)` });
+  });
+  COUNTRIES.forEach(c => {
+    const r = m.find(m.latest, "국채", c.name, "10Y");
+    if (!r) return;
+    cards.push({ name: `${c.name} 10년 국채`, value: fmtNum(r.값), unit: "%", chg: r.전일대비,
+                 sub: `${sgn(r.전일대비)} ${Math.abs(r.전일대비)}bp` });
+  });
+  document.getElementById("kpis").innerHTML = cards.map(k => `
     <div class="kpi">
       <div class="name">${k.name}</div>
-      <div class="value">${fmt(k.value)} <span style="font-size:13px;color:var(--sub)">${k.unit === "%" ? "%" : ""}</span></div>
-      <div class="chg ${cls(k.chg)}">${sign(k.chg)} ${Math.abs(k.chg)}${k.pct !== null ? ` (${k.pct > 0 ? "+" : ""}${k.pct}%)` : ""}</div>
+      <div class="value">${k.value} <span style="font-size:13px;color:var(--sub)">${k.unit}</span></div>
+      <div class="chg ${cls(k.chg)}">${k.sub}</div>
     </div>`).join("");
-
-  document.getElementById("tbl").innerHTML = d.table.map(r => `
-    <tr><td>${r.name}</td><td class="num">${r.value}</td><td class="num">${r.chg}</td></tr>`).join("");
 }
 
-function drawFx() {
-  const labels = Array.from({ length: 30 }, (_, i) => {
-    const dt = new Date(); dt.setDate(dt.getDate() - (29 - i));
-    return `${dt.getMonth() + 1}/${dt.getDate()}`;
+function renderBondPanels(m) {
+  document.getElementById("bondPanels").innerHTML = COUNTRIES.map(c => {
+    const rows = TENORS.map(t => {
+      const r = m.find(m.latest, "국채", c.name, t);
+      if (!r) return "";
+      return `<tr>
+        <td>${t}</td>
+        <td class="num">${fmtNum(r.값)}</td>
+        <td class="num ${cls(r.전일대비)}">${r.전일대비 > 0 ? "+" : ""}${r.전일대비}</td>
+      </tr>`;
+    }).join("");
+    return `
+      <section class="panel">
+        <h2>${c.flag} ${c.name} 국채</h2>
+        <table>
+          <thead><tr><th>만기</th><th class="num">금리(%)</th><th class="num">전일대비(bp)</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </section>`;
+  }).join("");
+}
+
+function drawCurve(m) {
+  new Chart(document.getElementById("curveChart"), {
+    type: "line",
+    data: {
+      labels: TENORS,
+      datasets: COUNTRIES.map(c => ({
+        label: c.name,
+        data: TENORS.map(t => { const r = m.find(m.latest, "국채", c.name, t); return r ? r.값 : null; }),
+        borderColor: c.color, backgroundColor: c.color, tension: 0.3, spanGaps: true
+      }))
+    },
+    options: {
+      plugins: { legend: { position: "bottom" } },
+      scales: { y: { title: { display: true, text: "금리(%)" } } }
+    }
   });
+}
+
+function drawYieldTrend(m) {
+  const dates = m.dates.slice(-30);
+  new Chart(document.getElementById("yieldChart"), {
+    type: "line",
+    data: {
+      labels: dates.map(shortDate),
+      datasets: COUNTRIES.map(c => ({
+        label: `${c.name} 10Y`,
+        data: dates.map(d => { const r = m.find(d, "국채", c.name, "10Y"); return r ? r.값 : null; }),
+        borderColor: c.color, backgroundColor: c.color, tension: 0.3, pointRadius: 0, spanGaps: true
+      }))
+    },
+    options: {
+      plugins: { legend: { position: "bottom" } },
+      scales: { y: { title: { display: true, text: "금리(%)" } } }
+    }
+  });
+}
+
+function drawFx(m) {
+  const dates = m.dates.slice(-30);
   new Chart(document.getElementById("fxChart"), {
     type: "line",
     data: {
-      labels,
+      labels: dates.map(shortDate),
       datasets: [{
-        label: "USD/KRW (샘플)",
-        data: makeSeries(1430, 30, 8),
-        borderColor: "#1f3a68",
-        backgroundColor: "rgba(31,58,104,0.08)",
-        fill: true, tension: 0.3, pointRadius: 0
+        label: "USD/KRW",
+        data: dates.map(d => { const r = m.find(d, "환율", "USD/KRW", "-"); return r ? r.값 : null; }),
+        borderColor: "#1f3a68", backgroundColor: "rgba(31,58,104,0.08)",
+        fill: true, tension: 0.3, pointRadius: 0, spanGaps: true
       }]
     },
     options: {
@@ -159,8 +244,29 @@ function drawFx() {
   });
 }
 
-render(SAMPLE);
-drawFx();
+function render(m) {
+  document.getElementById("asOf").textContent = `기준: ${m.latest} 장 마감 (누적 ${m.dates.length}일)`;
+  renderKpis(m);
+  renderBondPanels(m);
+  drawCurve(m);
+  drawYieldTrend(m);
+  drawFx(m);
+}
+
+/* ============================================================
+   실행
+   ============================================================ */
+document.getElementById("badge").style.display = SHOW_SAMPLE_BADGE ? "" : "none";
+
+loadData()
+  .then(rows => render(buildModel(rows)))
+  .catch(err => {
+    const box = document.getElementById("error");
+    box.style.display = "block";
+    box.textContent = "데이터를 불러오지 못했습니다. " + err.message +
+      " (GitHub에 data.csv와 index.html이 같은 폴더에 있는지 확인하세요. 파일을 바로 더블클릭해서 여는 경우에도 불러오지 못합니다.)";
+    document.getElementById("asOf").textContent = "데이터 없음";
+  });
 </script>
 </body>
 </html>
